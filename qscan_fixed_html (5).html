@@ -1,0 +1,203 @@
+<!-- Versi mandiri Q-Scan Presensi Siswa (Canva SDK dihapus sepenuhnya) -->
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Q-scan - Presensi Siswa (Standalone)</title>
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; padding: 0; }
+    /* Animation */
+    @keyframes slideIn { from{transform:translateY(-20px);opacity:0;} to{transform:translateY(0);opacity:1;} }
+    .attendance-item { animation: slideIn .3s ease-out; }
+  </style>
+</head>
+<body class="h-full">
+  <div id="app" class="h-full flex flex-col"></div>
+
+<script>
+  /* ---------------------------------------------
+      KONFIGURASI DEFAULT (tidak lagi dari Canva)
+     --------------------------------------------- */
+  const config = {
+    background_color: "#fef3c7",
+    surface_color: "#ffffff",
+    text_color: "#78350f",
+    primary_action_color: "#f59e0b",
+    secondary_action_color: "#06b6d4",
+    app_title: "Q-scan",
+    school_name: "SMA Negeri Mojoagung",
+    instruction_text: "Arahkan kamera ke QR code siswa",
+    late_time: "07:30",
+    font_family: "Inter",
+    font_size: 16,
+  };
+
+  /* ---------------------------------------------
+           DATABASE & STORAGE LOCAL
+     --------------------------------------------- */
+  let attendanceRecords = JSON.parse(localStorage.getItem("attendanceRecords") || "[]");
+  function saveData(){ localStorage.setItem("attendanceRecords", JSON.stringify(attendanceRecords)); }
+
+  // database siswa minimal (demo)
+  const studentsDatabase = [
+    { nis: "8573", name: "OCTAVIAN AMRULLAH", absen: 26, kelas: "XI-3" },
+    { nis: "8269", name: "AHMAD NURIL QOLBI", absen: 1, kelas: "XI-1" },
+    { nis: "8271", name: "AISYAH OCTAVIA AULIA", absen: 3, kelas: "XI-1" }
+  ];
+
+  function findStudentByNIS(nis){ return studentsDatabase.find(s => s.nis === nis); }
+
+  /* --------------------------------------------- */
+  function renderApp(){
+    const app = document.getElementById("app");
+
+    app.innerHTML = `
+      <header class="p-6 shadow-xl" style="background:${config.primary_action_color};color:white;">
+        <h1 class="text-center text-3xl font-bold">${config.app_title}</h1>
+        <p class="text-center mt-1">Presensi Siswa ${config.school_name}</p>
+      </header>
+
+      <main class="flex-1 p-6 overflow-y-auto">
+        <div class="max-w-3xl mx-auto">
+          <button id="scan-btn" class="w-full py-4 text-white rounded-xl font-bold mb-4" style="background:${config.primary_action_color}">📷 Scan QR Code</button>
+          <div id="scan-status" class="text-center font-semibold mb-4"></div>
+
+          <div id="video-container" class="rounded-xl shadow-xl overflow-hidden mb-4 border-4 border-white hidden">
+            <video id="video" class="w-full" autoplay playsinline></video>
+            <canvas id="canvas" class="hidden"></canvas>
+          </div>
+
+          <div id="late-warning" class="hidden bg-red-500 text-white p-3 rounded-xl text-center font-bold mb-4">⚠️ Sudah lewat jam 07:00 — Semua presensi dianggap TERLAMBAT</div>
+
+          <h2 class="font-bold text-xl mt-6 mb-3">📋 Daftar Presensi Hari Ini</h2>
+          <div id="attendance-list"></div>
+        </div>
+      </main>
+    `;
+
+    document.getElementById("scan-btn").addEventListener("click", toggleScanner);
+    renderAttendanceList();
+  }
+
+  /* --------------------------------------------------------
+      CAMERA & SCAN QR (SDK CANVA DIHAPUS TOTAL)
+     -------------------------------------------------------- */
+  let isScanning = false;
+  let videoStream = null;
+
+  async function toggleScanner(){
+    const scanBtn = document.getElementById("scan-btn");
+    const videoContainer = document.getElementById("video-container");
+    const scanStatus = document.getElementById("scan-status");
+
+    if (isScanning){ stopScanner(); videoContainer.classList.add("hidden"); scanBtn.textContent = "📷 Scan QR Code"; scanStatus.textContent = ""; return; }
+
+    try{
+      videoStream = await navigator.mediaDevices.getUserMedia({ video:{facingMode:"environment"} });
+      document.getElementById("video").srcObject = videoStream;
+
+      scanBtn.textContent = "⏹ Hentikan Scan";
+      videoContainer.classList.remove("hidden");
+      scanStatus.textContent = "📸 Scanning...";
+      isScanning = true;
+      requestAnimationFrame(scanLoop);
+
+    } catch(err){
+      scanStatus.textContent = "❌ Kamera tidak dapat diakses";
+    }
+  }
+
+  function stopScanner(){
+    isScanning = false;
+    if(videoStream){ videoStream.getTracks().forEach(t => t.stop()); }
+  }
+
+  function scanLoop(){
+    if(!isScanning) return;
+
+    const video = document.getElementById("video");
+    const canvas = document.getElementById("canvas");
+
+    if(video.readyState === video.HAVE_ENOUGH_DATA){
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(video,0,0,canvas.width,canvas.height);
+
+      const img = ctx.getImageData(0,0,canvas.width,canvas.height);
+      const code = jsQR(img.data, img.width, img.height);
+
+      if(code){ processQRCode(code.data); return; }
+    }
+
+    requestAnimationFrame(scanLoop);
+  }
+
+  function processQRCode(data){
+    try{
+      const qr = JSON.parse(data);
+      if(!qr.student_id){ alert("QR tidak valid!"); return; }
+
+      const now = new Date();
+      const student = findStudentByNIS(qr.student_id) || { name: qr.student_name || "Unknown", absen:"-", kelas:"-" };
+
+      const isLate = (now.getHours() > 7) || (now.getHours() === 7 && now.getMinutes() > 0);
+      const record = {
+        id: Date.now(),
+        student_id: qr.student_id,
+        student_name: student.name,
+        absen: student.absen,
+        kelas: student.kelas,
+        timestamp: now.toISOString(),
+        is_late: isLate
+      };
+
+      attendanceRecords.push(record);
+      saveData();
+      renderAttendanceList();
+      alert(`Presensi berhasil!\n${student.name}`);
+
+    }catch(e){ alert("QR tidak valid!"); }
+  }
+
+  /* --------------------------------------------------------
+      RENDER LIST PRESENSI (tanpa SDK Canva)
+     -------------------------------------------------------- */
+  function renderAttendanceList(){
+    const list = document.getElementById("attendance-list");
+    if(!list) return;
+
+    const today = new Date().toDateString();
+    const todayRecords = attendanceRecords.filter(r => new Date(r.timestamp).toDateString() === today);
+
+    if(todayRecords.length === 0){ list.innerHTML = `<div class='opacity-50 text-center py-10'>Belum ada data</div>`; return; }
+
+    list.innerHTML = todayRecords.map(r => `
+      <div class="attendance-item p-4 bg-white shadow rounded-xl mb-3 border-l-4 \${r.is_late ? 'border-red-500' : 'border-green-500'}">
+        <div class="font-bold text-lg ${r.is_late ? 'text-red-600' : 'text-green-600'}">${r.student_name}</div>
+        <div class="text-sm opacity-75">NIS: ${r.student_id} • Absen: ${r.absen} • ${r.kelas}</div>
+        <div class="text-xs opacity-60 mt-1">${new Date(r.timestamp).toLocaleTimeString("id-ID")}</div>
+      </div>
+    `).join("");
+  }
+
+  
+  renderApp();
+
+  // Deteksi otomatis jika sudah lewat jam 7 pagi
+  (function(){
+    const now = new Date();
+    if(now.getHours() > 7 || (now.getHours() === 7 && now.getMinutes() > 0)){
+      const warn = document.getElementById("late-warning");
+      if(warn) warn.classList.remove("hidden");
+    }
+  })();
+</script>
+
+</body>
+</html>
